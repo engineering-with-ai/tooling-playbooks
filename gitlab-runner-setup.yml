@@ -835,3 +835,76 @@
       {{ runner_pub_key.content | b64decode }}
   when: not runner_ssh_key_exists.stat.exists
   tags: [tailscale]
+
+# KiCad 10 for dlr-pcb DRC gating.
+# Reason: Trixie's apt kicad-cli is 9.0.2, which can't open a KiCad 10 board
+# file (dlr-pcb's .kicad_pcb is format 20260206) — DRC reports "did not run"
+# instead of a real count. A sid pin or a Trixie->forky/sid upgrade would drag
+# this box's Docker/NVIDIA-CUDA/Ollama/Mongo/Postgres/Harbor/live-build/VNC
+# stack along for one CI tool. Flatpak keeps KiCad 10 isolated from system
+# libs; ERC keeps running on the apt kicad-cli, unaffected.
+- name: Install Flatpak
+  apt:
+    name: flatpak
+    state: present
+    update_cache: yes
+  tags: [kicad]
+
+- name: Add Flathub remote
+  command: flatpak remote-add --if-not-exists flathub https://flathub.org/repo/flathub.flatpakrepo
+  register: flathub_remote_add
+  changed_when: "'already exists' not in (flathub_remote_add.stderr | default(''))"
+  tags: [kicad]
+
+- name: Check if KiCad flatpak is installed
+  command: flatpak list --app --columns=application
+  register: kicad_flatpak_check
+  changed_when: false
+  tags: [kicad]
+
+- name: Install KiCad 10 via Flatpak
+  command: flatpak install -y --noninteractive flathub org.kicad.KiCad
+  when: "'org.kicad.KiCad' not in kicad_flatpak_check.stdout"
+  tags: [kicad]
+
+- name: Check KiCad flatpak filesystem override
+  # Reason: flatpak sandboxes filesystem access by default. gitlab-runner's
+  # build dirs live outside KiCad's default sandbox allowance, so kicad-cli
+  # can't read/write a CI checkout without --filesystem=host.
+  stat:
+    path: /var/lib/flatpak/overrides/org.kicad.KiCad
+  register: kicad_override_file
+  tags: [kicad]
+
+- name: Read existing KiCad flatpak override
+  slurp:
+    src: /var/lib/flatpak/overrides/org.kicad.KiCad
+  register: kicad_override_content
+  when: kicad_override_file.stat.exists
+  tags: [kicad]
+
+- name: Grant KiCad flatpak host filesystem access
+  command: flatpak override --filesystem=host org.kicad.KiCad
+  when: >
+    not kicad_override_file.stat.exists or
+    'filesystems=host;' not in (kicad_override_content.content | b64decode)
+  tags: [kicad]
+
+- name: Install kicad-cli wrapper for gitlab-runner PATH
+  # Reason: /usr/local/bin precedes /usr/bin on PATH, so this shadows Trixie's
+  # apt kicad-cli (9.0.2) with the Flatpak's 10.x build for anything that
+  # calls a bare `kicad-cli`, e.g. dlr-pcb's `uv run poe validate-asm`.
+  copy:
+    dest: /usr/local/bin/kicad-cli
+    mode: "0755"
+    content: |
+      #!/bin/sh
+      exec flatpak run --command=kicad-cli org.kicad.KiCad "$@"
+  tags: [kicad]
+
+- name: Verify kicad-cli wrapper resolves to KiCad 10
+  command: kicad-cli version
+  register: kicad_cli_version
+  changed_when: false
+  failed_when: not (kicad_cli_version.stdout | trim is search('^10\.'))
+  tags: [kicad]
