@@ -33,6 +33,54 @@
     state: present
     update_cache: yes
 
+# Reason: Debian's python3-pip-whl (the wheel ensurepip bootstraps every new
+# venv from) sits at 23.0.1 unless something explicitly pulls it forward —
+# apt only upgrades packages you name, and nothing here ever named this one.
+# 23.0.1's vendored pkg_resources still calls pkgutil.ImpImporter, removed in
+# Python 3.12+, so `python3 -m venv` fails ensurepip's bootstrap with
+# AttributeError on this box's Python 3.13 — and pipx creates venvs the same
+# way, so every `pipx install` fails too. Trixie's own repo already carries
+# a fixed version (25.1.1); this just lets apt use it.
+- name: Upgrade python3-pip-whl (ensurepip's bundled wheel)
+  apt:
+    name: python3-pip-whl
+    state: latest
+    update_cache: yes
+  tags: [pipx]
+
+- name: Check if gitlab-runner's pipx shared venv exists
+  become: yes
+  become_user: gitlab-runner
+  stat:
+    path: /home/gitlab-runner/.local/pipx/shared/bin/pip
+  register: pipx_shared_exists
+  tags: [pipx]
+
+- name: Check gitlab-runner's pipx shared venv can import pip
+  become: yes
+  become_user: gitlab-runner
+  command: /home/gitlab-runner/.local/pipx/shared/bin/python -m pip --version
+  register: pipx_shared_check
+  when: pipx_shared_exists.stat.exists
+  failed_when: false
+  changed_when: false
+  tags: [pipx]
+
+- name: Remove stale pipx shared venv (pipx rebuilds it on next install)
+  # Reason: pipx caches one shared venv per user and never invalidates it
+  # when the system Python changes. gitlab-runner's shared venv predates
+  # this box's Python 3.11 -> 3.13 move and is stuck with a pip module that
+  # no longer imports, breaking every `pipx install` even after the
+  # python3-pip-whl fix above. Deleting it is safe — pipx regenerates it
+  # automatically on the next install.
+  become: yes
+  become_user: gitlab-runner
+  file:
+    path: /home/gitlab-runner/.local/pipx/shared
+    state: absent
+  when: pipx_shared_exists.stat.exists and pipx_shared_check.rc != 0
+  tags: [pipx]
+
 - name: Set JAVA_HOME environment variable
   lineinfile:
     path: /etc/environment

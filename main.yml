@@ -165,7 +165,7 @@
     - name: Run gitlab-runner setup
       include_tasks: gitlab-runner-setup.yml
       when: setup_type in ["gitlab-runner", "all"]
-      tags: [gitlab-runner, localstack, kicad]
+      tags: [gitlab-runner, localstack, kicad, pipx]
 
     - name: Run dev services setup
       include_tasks: dev-services-setup.yml
