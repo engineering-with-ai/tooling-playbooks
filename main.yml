@@ -15,6 +15,7 @@
     mlflow_version: "2.15.0"
     mender_version: "mender-master"
     hawkbit_version: "0.9.0"
+    semgrep_version: "1.177.0"
     coding_llm_name: "qwen3-coder:30b"
     conversational_llm_name: "gemma4:26b"
     embedding_model: "qwen3-embedding:4b"
@@ -165,7 +166,7 @@
     - name: Run gitlab-runner setup
       include_tasks: gitlab-runner-setup.yml
       when: setup_type in ["gitlab-runner", "all"]
-      tags: [gitlab-runner, localstack, kicad, pipx]
+      tags: [gitlab-runner, localstack, kicad, pipx, semgrep]
 
     - name: Run dev services setup
       include_tasks: dev-services-setup.yml

@@ -81,6 +81,60 @@
   when: pipx_shared_exists.stat.exists and pipx_shared_check.rc != 0
   tags: [pipx]
 
+# semgrep for CI SAST. Requested by backend-engineer (java-spring-jpa); scoped
+# to a manual `make audit-src` verb there for now rather than gating CI, but
+# it needs to actually exist on the runner either way.
+- name: Check if semgrep was installed by pip --user (ad-hoc, pre-Ansible)
+  # Reason: someone bootstrapped it by hand with `pip install --user
+  # --break-system-packages` before this task existed (pipx couldn't do it
+  # yet — see the pipx fix above). Pipx is the right tool for an isolated
+  # CLI install; clean up the ad-hoc one so there's a single, managed copy.
+  become: yes
+  become_user: gitlab-runner
+  command: pip show semgrep
+  register: semgrep_pip_check
+  failed_when: false
+  changed_when: false
+  tags: [semgrep]
+
+- name: Remove ad-hoc pip --user semgrep install
+  become: yes
+  become_user: gitlab-runner
+  command: pip uninstall -y --break-system-packages semgrep
+  when: semgrep_pip_check.rc == 0
+  tags: [semgrep]
+
+- name: Check if semgrep is installed via pipx
+  become: yes
+  become_user: gitlab-runner
+  command: pipx list --short
+  register: pipx_list_check
+  changed_when: false
+  tags: [semgrep]
+
+- name: Install semgrep via pipx
+  become: yes
+  become_user: gitlab-runner
+  command: pipx install "semgrep=={{ semgrep_version }}"
+  when: "'semgrep' not in pipx_list_check.stdout"
+  tags: [semgrep]
+
+- name: Expose semgrep and pysemgrep on the default PATH
+  # Reason: semgrep's compiled core execvp's a sibling `pysemgrep` script by
+  # bare name, and pipx only puts either binary on ~/.local/bin — not
+  # reliably on PATH for a non-interactive/non-login CI job shell.
+  # /usr/local/bin is on the default PATH for every shell type, interactive
+  # or not (same fix as the kicad-cli wrapper above).
+  file:
+    src: "/home/gitlab-runner/.local/bin/{{ item }}"
+    dest: "/usr/local/bin/{{ item }}"
+    state: link
+    force: yes
+  loop:
+    - semgrep
+    - pysemgrep
+  tags: [semgrep]
+
 - name: Set JAVA_HOME environment variable
   lineinfile:
     path: /etc/environment
