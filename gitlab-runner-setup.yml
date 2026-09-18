@@ -431,6 +431,26 @@
     ansible_ssh_pipelining: true
   tags: [rust]
 
+- name: Update nightly toolchain
+  # Reason: cargo-udeps needs nightly-only compiler features, so repos with
+  # a `cargo +nightly udeps` check verb pin nothing here — `+nightly` on the
+  # command line outranks rust-toolchain.toml and the default toolchain by
+  # rustup's own precedence rules, so this floating channel gets used as-is
+  # however stale it's gone. Once a crate declares rust-version (MSRV) in
+  # Cargo.toml, cargo enforces it against *whichever* toolchain actually
+  # ran — an old nightly then fails the same gate a too-old stable would.
+  # Nothing else in this repo ever refreshes it, so it drifts silently until
+  # some unrelated MSRV bump makes it fail loudly.
+  command: /home/gitlab-runner/.cargo/bin/rustup update nightly
+  register: rust_nightly_update
+  changed_when: "'unchanged' not in rust_nightly_update.stdout"
+  become: yes
+  become_user: gitlab-runner
+  vars:
+    ansible_ssh_pipelining: true
+  tags: [rust]
+  tags: [rust]
+
 - name: Determine if Rust version changed
   set_fact:
     rust_version_upgraded: "{{ not rust_check.stat.exists or (current_rust_version.stdout is defined and rust_version not in current_rust_version.stdout) }}"
