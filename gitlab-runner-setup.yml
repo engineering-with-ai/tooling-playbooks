@@ -360,14 +360,24 @@
     shell: /bin/zsh
 
 - name: Check if Rust is installed for gitlab-runner
-  command: command -v rustc
+  # Reason: was `command: command -v rustc` — `command -v` is a shell
+  # builtin, and Ansible's command module execs argv directly with no shell,
+  # so this always failed with rc=2 regardless of whether rustc existed.
+  # `which rustc` has the same problem one layer down: become's non-login
+  # shell for gitlab-runner doesn't source the rc file that puts
+  # ~/.cargo/bin on PATH (same gap as the kicad-cli/pipx PATH issues
+  # elsewhere in this file), so `which` can't find it either even when
+  # installed. Every other task in this block already routes around that by
+  # hardcoding /home/gitlab-runner/.cargo/bin/*; stat does the same here.
+  # rust_check.rc was therefore always != 0, which made rust_version_upgraded
+  # always true below, forcing every cargo-tool reinstall (cargo-udeps,
+  # probe-rs-tools from source, ...) on every single run.
+  stat:
+    path: /home/gitlab-runner/.cargo/bin/rustc
   register: rust_check
-  changed_when: false
-  failed_when: false
   become: yes
   become_user: gitlab-runner
-  vars:
-    ansible_ssh_pipelining: true
+  tags: [rust]
 
 - name: Get current default Rust version
   command: /home/gitlab-runner/.cargo/bin/rustc --version
@@ -376,25 +386,30 @@
   failed_when: false
   become: yes
   become_user: gitlab-runner
-  when: rust_check.rc == 0
+  when: rust_check.stat.exists
   vars:
     ansible_ssh_pipelining: true
+  tags: [rust]
 
 - name: Install Rust for gitlab-runner
   shell: curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y
-  when: rust_check.rc != 0
+  when: not rust_check.stat.exists
   become: yes
   become_user: gitlab-runner
   vars:
     ansible_ssh_pipelining: true
+  tags: [rust]
 
 - name: Install specific Rust version for gitlab-runner
+  # Reason: always runs regardless of rust_check — rustup install is itself
+  # idempotent (no-ops if that version is already present), so this doesn't
+  # need its own guard on top.
   command: /home/gitlab-runner/.cargo/bin/rustup install {{ rust_version }}
-  when: rust_check.rc != 0 or rust_check.rc == 0
   become: yes
   become_user: gitlab-runner
   vars:
     ansible_ssh_pipelining: true
+  tags: [rust]
 
 - name: Set specific Rust version as default for gitlab-runner
   command: /home/gitlab-runner/.cargo/bin/rustup default {{ rust_version }}
@@ -403,6 +418,7 @@
   become_user: gitlab-runner
   vars:
     ansible_ssh_pipelining: true
+  tags: [rust]
 
 - name: Verify Rust installation and version
   command: /home/gitlab-runner/.cargo/bin/rustc --version
@@ -413,10 +429,12 @@
   become_user: gitlab-runner
   vars:
     ansible_ssh_pipelining: true
+  tags: [rust]
 
 - name: Determine if Rust version changed
   set_fact:
-    rust_version_upgraded: "{{ rust_check.rc != 0 or (current_rust_version.stdout is defined and rust_version not in current_rust_version.stdout) }}"
+    rust_version_upgraded: "{{ not rust_check.stat.exists or (current_rust_version.stdout is defined and rust_version not in current_rust_version.stdout) }}"
+  tags: [rust]
 
 - name: Check if cargo-binstall is installed
   command: /home/gitlab-runner/.cargo/bin/cargo-binstall --version
