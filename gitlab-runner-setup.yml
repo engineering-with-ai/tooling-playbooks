@@ -449,7 +449,6 @@
   vars:
     ansible_ssh_pipelining: true
   tags: [rust]
-  tags: [rust]
 
 - name: Determine if Rust version changed
   set_fact:
@@ -1048,3 +1047,87 @@
   changed_when: false
   failed_when: not (kicad_cli_version.stdout | trim is search('^10\.'))
   tags: [kicad]
+
+# Vagrant + vagrant-qemu for platform-api's ISO/VM integration tests
+# (tests/test_iso_daemon_layer.py, marker `vagrant`). KVM access
+# (gitlab-runner in the kvm group, /dev/kvm present) and QEMU itself
+# (qemu-system-x86 et al, sudo NOPASSWD) are already covered by the
+# libvirt/qemu-kvm block + sudoers rule earlier in this file — nothing
+# needed there. vagrant-qemu was chosen upstream specifically to need no
+# system daemon and no group setup beyond that, unlike vagrant-libvirt.
+- name: Add HashiCorp GPG key
+  get_url:
+    url: https://apt.releases.hashicorp.com/gpg
+    dest: /etc/apt/keyrings/hashicorp-archive-keyring.asc
+    mode: "0644"
+  tags: [vagrant]
+
+- name: Add HashiCorp apt repository
+  # Reason: HashiCorp's repo has no trixie line yet (same gap as MongoDB's
+  # bookworm-channel-on-trixie workaround above) — bookworm's packages
+  # install and run fine on trixie.
+  copy:
+    dest: /etc/apt/sources.list.d/hashicorp.list
+    content: "deb [signed-by=/etc/apt/keyrings/hashicorp-archive-keyring.asc] https://apt.releases.hashicorp.com bookworm main\n"
+    mode: "0644"
+  register: hashicorp_repo_added
+  tags: [vagrant]
+
+- name: Update apt cache for HashiCorp repo
+  apt:
+    update_cache: yes
+  when: hashicorp_repo_added.changed
+  tags: [vagrant]
+
+- name: Install Vagrant
+  apt:
+    name: vagrant
+    state: present
+  tags: [vagrant]
+
+- name: Check if vagrant-qemu plugin is installed for gitlab-runner
+  command: vagrant plugin list
+  register: vagrant_plugin_check
+  become: yes
+  become_user: gitlab-runner
+  changed_when: false
+  vars:
+    ansible_ssh_pipelining: true
+  tags: [vagrant]
+
+- name: Install vagrant-qemu plugin for gitlab-runner
+  command: vagrant plugin install vagrant-qemu
+  become: yes
+  become_user: gitlab-runner
+  when: "'vagrant-qemu' not in vagrant_plugin_check.stdout"
+  vars:
+    ansible_ssh_pipelining: true
+  tags: [vagrant]
+
+- name: Check if the cloud-image/debian-13 box is cached for gitlab-runner
+  command: vagrant box list
+  register: vagrant_box_check
+  become: yes
+  become_user: gitlab-runner
+  changed_when: false
+  vars:
+    ansible_ssh_pipelining: true
+  tags: [vagrant]
+
+- name: Cache the cloud-image/debian-13 box for the qemu provider
+  # Reason: pre-fetch once at provisioning time rather than on every
+  # pipeline's first run — this is the same ~box-download-on-first-use cost
+  # platform-api's build.sh already avoids by caching the netinst ISO.
+  command: vagrant box add cloud-image/debian-13 --provider qemu
+  become: yes
+  become_user: gitlab-runner
+  when: "'cloud-image/debian-13' not in vagrant_box_check.stdout"
+  vars:
+    ansible_ssh_pipelining: true
+  tags: [vagrant]
+
+- name: Verify Vagrant installation
+  command: vagrant --version
+  register: vagrant_version_output
+  changed_when: false
+  tags: [vagrant]
