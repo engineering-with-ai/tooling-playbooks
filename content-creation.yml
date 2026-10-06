@@ -1,0 +1,212 @@
+# Local Whisper transcription for arcnode demo videos.
+# Handoff: /tmp/handoffs/platform-engineer-to-devops-engineer-iso-ci.md's sibling,
+# requested by Joe via job-getter — YouTube's auto-captions mangle domain jargon,
+# so this runs locally with the vocabulary seeded via initial_prompt.
+#
+# faster-whisper (CTranslate2) over whisper.cpp: pip-installable, no separate
+# build step to keep idempotent, and its CUDA path is well-documented (see
+# Reason: below) versus whisper.cpp needing a CUDA-flagged cmake build tracked
+# for rebuilds on every bump.
+#
+# Lives in a dedicated venv, not system pip — this box is externally-managed
+# (PEP 668) like every other Debian 13 install here, and a venv is the clean
+# answer, not --break-system-packages.
+
+- name: Install ffmpeg
+  apt:
+    name: ffmpeg
+    state: present
+    update_cache: yes
+  tags: [content-creation, whisper]
+
+- name: Create content-creation directory
+  file:
+    path: /opt/content-creation
+    state: directory
+    mode: "0755"
+  tags: [content-creation, whisper]
+
+- name: Check if the content-creation venv exists
+  stat:
+    path: /opt/content-creation/venv/bin/python
+  register: whisper_venv_exists
+  tags: [content-creation, whisper]
+
+- name: Create the content-creation venv
+  command: python3 -m venv /opt/content-creation/venv
+  when: not whisper_venv_exists.stat.exists
+  tags: [content-creation, whisper]
+
+- name: Check if faster-whisper is installed in the venv
+  command: /opt/content-creation/venv/bin/pip show faster-whisper
+  register: faster_whisper_check
+  failed_when: false
+  changed_when: false
+  tags: [content-creation, whisper]
+
+- name: Install faster-whisper + CUDA runtime libs in the venv
+  # Reason: ctranslate2 (faster-whisper's backend) needs cuBLAS for CUDA 12 +
+  # cuDNN 9 for CUDA 12 specifically — not whatever system CUDA happens to be
+  # installed (this box has the 13.2 toolkit for building things, irrelevant
+  # here). Pulling the matching nvidia-cublas-cu12/nvidia-cudnn-cu12 wheels
+  # into the venv is what faster-whisper's own docs call for; the driver
+  # (575.57, confirmed via nvidia-smi) runs cu12 workloads fine underneath.
+  # av<19 pin: every faster-whisper release through 1.2.1 calls
+  # av.open(..., metadata_errors="ignore"); PyAV 19.0.0 removed that kwarg
+  # and breaks every decode (confirmed: SYSTRAN/faster-whisper#1589, fixed
+  # the same way by half a dozen unrelated downstream projects).
+  command: /opt/content-creation/venv/bin/pip install faster-whisper "av<19" nvidia-cublas-cu12 "nvidia-cudnn-cu12==9.*"
+  when: faster_whisper_check.rc != 0
+  tags: [content-creation, whisper]
+
+- name: Check if the large-v3 model is already cached
+  # Reason: huggingface_hub nests under hub/ below HF_HOME — not directly at
+  # HF_HOME itself.
+  stat:
+    path: /opt/content-creation/hf-cache/hub/models--Systran--faster-whisper-large-v3
+  register: whisper_model_cached
+  tags: [content-creation, whisper]
+
+- name: Pre-pull the large-v3 model
+  # Reason: ~3 GB first-run download — pull it at provisioning time so the
+  # first real transcription isn't the one that eats it.
+  command: /opt/content-creation/venv/bin/python -c "from huggingface_hub import snapshot_download; snapshot_download('Systran/faster-whisper-{{ whisper_model }}')"
+  environment:
+    HF_HOME: /opt/content-creation/hf-cache
+  when: not whisper_model_cached.stat.exists
+  tags: [content-creation, whisper]
+
+- name: Install the transcription script
+  copy:
+    dest: /opt/content-creation/transcribe.py
+    mode: "0644"
+    content: |
+      #!/opt/content-creation/venv/bin/python
+      """Transcribe one audio/video file to an SRT next to it.
+
+      Reason: a plain, natural-language initial_prompt (not a bare comma
+      list) biases faster-whisper's decoding toward arcnode's domain terms —
+      Whisper was trained on natural text, and the prompt mechanism just
+      prepends tokens the model conditions on for each window.
+      """
+      import sys
+      from pathlib import Path
+
+      from faster_whisper import WhisperModel
+
+      VOCABULARY_PROMPT = (
+          "This is a technical demo of arcnode, an EMS for BESS and DER "
+          "sites, covering DERMS and DERControl over IEEE 2030.5, curtailment "
+          "scheduling, and south-side protocols DNP3, Modbus, BACnet, "
+          "BACnet/SC, SNMP, and Redfish. Telemetry flows over MQTT, "
+          "described via AsyncAPI and OpenAPI. The stack uses pgvector, "
+          "Graphiti, and Neo4j for retrieval, MLflow for tracking, and "
+          "Pydantic-AI, FastAPI, and NestJS for services. Market and grid "
+          "data comes from GridStatus, NREL, EIA, and ERCOT, referenced "
+          "against the POI in kW and MW."
+      )
+
+      MODEL = "{{ whisper_model }}"
+
+
+      def format_timestamp(seconds: float) -> str:
+          """SRT timestamp: HH:MM:SS,mmm."""
+          ms = round(seconds * 1000)
+          hh, ms = divmod(ms, 3_600_000)
+          mm, ms = divmod(ms, 60_000)
+          ss, ms = divmod(ms, 1_000)
+          return f"{hh:02d}:{mm:02d}:{ss:02d},{ms:03d}"
+
+
+      def main() -> None:
+          if len(sys.argv) != 3:
+              print("usage: transcribe.py <audio.wav> <output.srt>", file=sys.stderr)
+              sys.exit(1)
+
+          audio_path, srt_path = sys.argv[1], sys.argv[2]
+          model = WhisperModel(MODEL, device="cuda", compute_type="float16")
+          segments, info = model.transcribe(audio_path, initial_prompt=VOCABULARY_PROMPT)
+
+          print(f"detected language '{info.language}' (p={info.language_probability:.2f})", file=sys.stderr)
+
+          with Path(srt_path).open("w", encoding="utf-8") as f:
+              for i, segment in enumerate(segments, start=1):
+                  f.write(f"{i}\n")
+                  f.write(f"{format_timestamp(segment.start)} --> {format_timestamp(segment.end)}\n")
+                  f.write(f"{segment.text.strip()}\n\n")
+
+
+      if __name__ == "__main__":
+          main()
+  tags: [content-creation, whisper]
+
+- name: Install the transcribe wrapper
+  copy:
+    dest: /usr/local/bin/transcribe
+    mode: "0755"
+    content: |
+      #!/bin/bash
+      # Reason: faster-whisper's CUDA path needs the pip-installed
+      # cublas/cudnn .so dirs on LD_LIBRARY_PATH — they're not in any
+      # standard system lib path, and this must be set before the venv's
+      # python starts (see faster-whisper's own README on this exact point).
+      set -euo pipefail
+
+      if [ $# -ne 1 ]; then
+        echo "usage: transcribe <video-or-audio-file>" >&2
+        exit 1
+      fi
+
+      input="$1"
+      dir="$(dirname "$input")"
+      base="$(basename "${input%.*}")"
+      srt="$dir/$base.srt"
+      wav="$(mktemp --suffix=.wav)"
+      trap 'rm -f "$wav"' EXIT
+
+      ffmpeg -y -loglevel error -i "$input" -vn -acodec pcm_s16le -ar 16000 -ac 1 "$wav"
+
+      export HF_HOME=/opt/content-creation/hf-cache
+      # Reason: faster-whisper's README computes this via nvidia.cublas.lib.__file__,
+      # but that submodule's __file__ is None on the wheel versions pip resolved
+      # here (12.9.2.10 / 9.27.0.42) — namespace-package quirk. The top-level
+      # package's __path__ still works; the .so files live under <path>/lib.
+      export LD_LIBRARY_PATH="$(/opt/content-creation/venv/bin/python -c 'import nvidia.cublas, nvidia.cudnn; print(nvidia.cublas.__path__[0] + "/lib:" + nvidia.cudnn.__path__[0] + "/lib")')"
+
+      /opt/content-creation/venv/bin/python /opt/content-creation/transcribe.py "$wav" "$srt"
+      echo "wrote $srt"
+  tags: [content-creation, whisper]
+
+- name: Own content-creation by admin, not root
+  # Reason: everything above was created by Ansible (root via become), but
+  # Joe actually runs transcribe as admin over SSH — hit live as a real
+  # permission-denied writing the HF cache's tree-cache file mid-run.
+  # Nothing here needs root at runtime, only at provisioning time.
+  file:
+    path: /opt/content-creation
+    state: directory
+    owner: admin
+    group: admin
+    recurse: yes
+  tags: [content-creation, whisper]
+
+- name: Verify the transcribe wrapper runs end to end
+  # Reason: a synthesized silent clip exercises every mechanical step
+  # (ffmpeg extraction, CUDA init, cached-model load, SRT write) without
+  # needing a real speech sample on hand. Runs as admin, not root — that's
+  # the real caller (the laptop-side orchestrator SSHes in as admin), and
+  # root would silently mask the permission bug the ownership fix above
+  # addresses.
+  become_user: admin
+  shell: |
+    set -euo pipefail
+    test_clip="$(mktemp --suffix=.wav)"
+    ffmpeg -y -loglevel error -f lavfi -i "anullsrc=r=16000:cl=mono" -t 3 "$test_clip"
+    /usr/local/bin/transcribe "$test_clip"
+    test -f "${test_clip%.*}.srt"
+    rm -f "$test_clip" "${test_clip%.*}.srt"
+  args:
+    executable: /bin/bash
+  register: transcribe_verify
+  changed_when: false
+  tags: [content-creation, whisper]
