@@ -617,6 +617,144 @@
     path: /home/admin/docker
     state: directory
 
+# Strata: OpenAI-compatible endpoint for Qwen3.8-Flash-Next (coder variant),
+# on the RTX 3060s. Separate stack from Ollama — doesn't touch 11434/11435,
+# doesn't replace coding_llm_name/conversational_llm_name, just sits
+# alongside them until it's proven out. GPU passthrough confirmed working
+# already (nvidia-container-toolkit installed, `nvidia Runtimes` present).
+- name: Create Strata model storage directory
+  file:
+    path: /opt/strata/models
+    state: directory
+    mode: "0755"
+  tags: [strata]
+
+- name: Create Strata docker directory
+  file:
+    path: /home/admin/docker/strata
+    state: directory
+    mode: "0755"
+  tags: [strata]
+
+- name: Copy Strata docker-compose.yml
+  template:
+    src: strata-compose.yml.j2
+    dest: /home/admin/docker/strata/docker-compose.yml
+    mode: "0644"
+  register: strata_compose_changed
+  tags: [strata]
+
+- name: Check if Strata container is running
+  command: docker compose ps -q
+  args:
+    chdir: /home/admin/docker/strata
+  register: strata_containers_check
+  changed_when: false
+  failed_when: false
+  tags: [strata]
+
+- name: Start Strata using Docker Compose
+  command: docker compose up -d
+  args:
+    chdir: /home/admin/docker/strata
+  when: strata_containers_check.stdout == "" or strata_compose_changed.changed
+  tags: [strata]
+
+- name: Wait for Strata API to come up
+  # Reason: first run also has to download (~59GB), verify, and load the
+  # model into GPU/RAM, not just start the process. Measured on this box's
+  # actual bandwidth: ~1 hour cold. 90x20s (30min) wasn't enough and the
+  # container kept progressing fine after ansible gave up waiting — budget
+  # real margin above the measured time, not a guess.
+  uri:
+    url: "http://127.0.0.1:{{ strata_port }}/v1/models"
+    status_code: 200
+    headers:
+      Authorization: "Bearer {{ strata_api_key }}"
+  register: strata_ready
+  until: strata_ready.status == 200
+  retries: 180
+  delay: 30
+  delay: 20
+  tags: [strata]
+
+- name: Verify Strata chat completions
+  uri:
+    url: "http://127.0.0.1:{{ strata_port }}/v1/chat/completions"
+    method: POST
+    headers:
+      Authorization: "Bearer {{ strata_api_key }}"
+    body_format: json
+    body:
+      model: "{{ strata_model }}"
+      messages:
+        - role: user
+          content: "Reply with the single word: ready"
+    status_code: 200
+    timeout: 120
+  register: strata_chat_check
+  failed_when: "'ready' not in (strata_chat_check.json.choices[0].message.content | lower)"
+  tags: [strata]
+
+- name: Verify Strata tool calling (undocumented — report only, don't gate)
+  uri:
+    url: "http://127.0.0.1:{{ strata_port }}/v1/chat/completions"
+    method: POST
+    headers:
+      Authorization: "Bearer {{ strata_api_key }}"
+    body_format: json
+    body:
+      model: "{{ strata_model }}"
+      messages:
+        - role: user
+          content: "What's the weather in Austin, TX?"
+      tools:
+        - type: function
+          function:
+            name: get_weather
+            description: Get the current weather for a location
+            parameters:
+              type: object
+              properties:
+                location:
+                  type: string
+              required: [location]
+    status_code: 200
+    timeout: 120
+  register: strata_tool_check
+  failed_when: false
+  tags: [strata]
+
+- name: Measure Strata throughput and peak RAM
+  # Reason: Strata's own response already reports real generation speed
+  # under `timings.predicted_per_second` — more accurate than timing the
+  # curl call ourselves (that would include connection/network overhead on
+  # top of actual generation). Peak RAM via the container's own cgroup v2
+  # counter (memory.peak) is the true high-water mark across the run, not
+  # a single poll that can miss the real spike.
+  shell: |
+    set -euo pipefail
+    response=$(curl -s -X POST "http://127.0.0.1:{{ strata_port }}/v1/chat/completions" \
+      -H "Authorization: Bearer {{ strata_api_key }}" \
+      -H "Content-Type: application/json" \
+      -d '{"model": "{{ strata_model }}", "messages": [{"role": "user", "content": "Write a one-paragraph explanation of how a hash table works."}]}')
+    echo "$response" | python3 -c "import json, sys; t = json.load(sys.stdin)['timings']; print(f\"tok_s={t['predicted_per_second']} prompt_tok_s={t['prompt_per_second']} tokens={t['predicted_n']}\")"
+    peak_ram=$(docker exec strata cat /sys/fs/cgroup/memory.peak 2>/dev/null || echo "unavailable")
+    echo "peak_ram_bytes=$peak_ram"
+  args:
+    executable: /bin/bash
+  register: strata_perf
+  changed_when: false
+  tags: [strata]
+
+- name: Report Strata verification results
+  debug:
+    msg:
+      - "chat completion: {{ strata_chat_check.json.choices[0].message.content }}"
+      - "tool calling: {{ 'tool_call returned' if (strata_tool_check.json is defined and strata_tool_check.json.choices[0].message.tool_calls is defined) else 'no tool_call in response' }}"
+      - "performance: {{ strata_perf.stdout }}"
+  tags: [strata]
+
 # Todo : Add Mender.io installation tasks
 
 - name: Install MinIO client

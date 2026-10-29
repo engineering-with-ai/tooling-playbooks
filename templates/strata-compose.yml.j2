@@ -1,0 +1,29 @@
+services:
+  strata:
+    # cuda12, not cuda13: the flavor tag's driver floor is 580+ for cuda13,
+    # 575+ for cuda12 — this box's driver (575.57.08) only clears the latter,
+    # independent of the 13.2 CUDA *toolkit* installed on the host (that's
+    # irrelevant to container GPU passthrough; confirmed live, the cuda13
+    # image's own engine refused to start and said so).
+    image: ghcr.io/niko1221/strata:{{ strata_version }}-cuda12
+    container_name: strata
+    restart: unless-stopped
+    ports:
+      - "127.0.0.1:{{ strata_port }}:8080"
+    ulimits:
+      memlock: -1
+    shm_size: 2g
+    stop_grace_period: 120s
+    environment:
+      FAMILY: "{{ strata_family }}"
+      MODEL: "{{ strata_model }}"
+      API_KEY: "{{ strata_api_key }}"
+    volumes:
+      - /opt/strata/models:/data
+    deploy:
+      resources:
+        reservations:
+          devices:
+            - driver: nvidia
+              count: all
+              capabilities: [gpu]
