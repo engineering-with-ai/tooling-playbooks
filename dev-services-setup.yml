@@ -104,17 +104,19 @@
   vars:
     ansible_ssh_pipelining: true
 
-- name: Configure PostgreSQL to listen on all interfaces
+- name: Configure PostgreSQL to listen on localhost and the Docker bridge only
   lineinfile:
     path: /etc/postgresql/{{ postgres_version }}/main/postgresql.conf
     regexp: '^#?listen_addresses\s*='
-    line: "listen_addresses = '*'"
+    # Reason: containers reach the host on 172.17.0.1; never the public interface
+    line: "listen_addresses = 'localhost,172.17.0.1'"
   register: postgres_config_changed
 
-- name: Allow connections from Docker subnet in pg_hba.conf
+- name: Allow connections from Docker networks in pg_hba.conf
   lineinfile:
     path: /etc/postgresql/{{ postgres_version }}/main/pg_hba.conf
-    line: "host    all    all    0.0.0.0/0    md5"
+    regexp: '^host\s+all\s+all\s+(0\.0\.0\.0/0|172\.16\.0\.0/12)\s'
+    line: "host    all    all    172.16.0.0/12    scram-sha-256"
   register: postgres_hba_changed
 
 - name: Restart PostgreSQL
@@ -195,11 +197,11 @@
     state: present
     update_cache: yes
 
-- name: Configure Redis to bind to all interfaces
+- name: Configure Redis to bind to localhost and the Docker bridge only
   lineinfile:
     path: /etc/redis/redis.conf
-    regexp: '^bind 127\.0\.0\.1'
-    line: 'bind 0.0.0.0'
+    regexp: '^bind '
+    line: 'bind 127.0.0.1 ::1 172.17.0.1'
     backup: yes
 
 
