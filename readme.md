@@ -17,13 +17,6 @@ Ansible playbooks to set up infrastructure prerequisites, including development 
 - Mender (docker)
 - MLflow (docker)
 - F-Droid server (docker)
-- Harbor (docker)
-  - add  to `/etc/docker/daemon.json`:
-    ```json
-      {
-        "insecure-registries": ["your-ip:8083"]
-      }
-    ```
 - Prometheus (docker)
 - Grafana (docker)
 
@@ -44,7 +37,6 @@ rectangle users #line.dashed {
                     database minio
                 }
                 rectangle docker_artifact_repos #line.dashed {
-                    rectangle harbor
                     rectangle fdroid
                     rectangle mender
                     rectangle mlflow

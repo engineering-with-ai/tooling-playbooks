@@ -979,7 +979,7 @@
 # Reason: Trixie's apt kicad-cli is 9.0.2, which can't open a KiCad 10 board
 # file (dlr-pcb's .kicad_pcb is format 20260206) — DRC reports "did not run"
 # instead of a real count. A sid pin or a Trixie->forky/sid upgrade would drag
-# this box's Docker/NVIDIA-CUDA/Ollama/Mongo/Postgres/Harbor/live-build/VNC
+# this box's Docker/NVIDIA-CUDA/Ollama/Mongo/Postgres/live-build/VNC
 # stack along for one CI tool. Flatpak keeps KiCad 10 isolated from system
 # libs; ERC keeps running on the apt kicad-cli, unaffected.
 - name: Install Flatpak

@@ -76,8 +76,8 @@
 
 - name: Refresh collation version on all databases
   # Reason: OS glibc upgrades change collation versions, causing PostgreSQL to
-  # emit WARNING on every connection. pgconn <v1.12 (used by Harbor v2.5.0)
-  # crashes on NoticeResponse during startup handshake.
+  # emit WARNING on every connection, and older clients (pgconn <v1.12)
+  # crash on that NoticeResponse during the startup handshake.
   become: yes
   become_user: postgres
   shell: |
@@ -985,59 +985,6 @@
     chdir: /home/admin/docker/fdroid-nginx
   when: fdroid_nginx_config.changed and fdroid_nginx_containers_check.stdout != ""
 
-- name: Create harbor database
-  become: yes
-  become_user: postgres
-  postgresql_db:
-    name: registry
-    state: present
-  vars:
-    ansible_ssh_pipelining: true
-
-- name: Create harbor directory
-  file:
-    path: /home/admin/docker/harbor
-    state: directory
-    mode: "0755"
-
-- name: Create harbor core config directory
-  file:
-    path: /home/admin/docker/harbor/core_config
-    state: directory
-    mode: "0755"
-
-- name: Generate Harbor private key
-  shell: openssl genrsa -traditional 4096 > /home/admin/docker/harbor/core_config/private_key.pem
-  args:
-    creates: /home/admin/docker/harbor/core_config/private_key.pem
-
-- name: Set permissions on Harbor private key
-  file:
-    path: /home/admin/docker/harbor/core_config/private_key.pem
-    mode: "0644"
-    owner: admin
-    group: admin
-
-- name: Copy Harbor docker-compose.yml
-  template:
-    src: harbor-compose.yml.j2
-    dest: /home/admin/docker/harbor/docker-compose.yml
-    mode: "0644"
-
-- name: Check if Harbor containers are running
-  command: docker compose ps -q
-  args:
-    chdir: /home/admin/docker/harbor
-  register: harbor_containers_check
-  changed_when: false
-  failed_when: false
-
-- name: Start Harbor using Docker Compose
-  command: docker compose up -d
-  args:
-    chdir: /home/admin/docker/harbor
-  when: harbor_containers_check.stdout == ""
-
 - name: Create Prometheus configuration directory
   file:
     path: /home/admin/docker/prometheus
@@ -1250,7 +1197,6 @@
           name: "F-Droid Server",
           url: "http://{{ public_ip.content | trim }}:8666",
         }
-      - { name: "Harbor", url: "http://{{ public_ip.content | trim }}:8083" }
       - {
           name: "Prometheus",
           url: "http://{{ public_ip.content | trim }}:9090",

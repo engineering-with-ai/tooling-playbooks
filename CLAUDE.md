@@ -23,7 +23,7 @@ The playbooks follow a modular structure:
 - **Storage**: MinIO object storage with pre-configured buckets
 - **Container Orchestration**: K3s (lightweight Kubernetes)
 - **AI/ML**: Ollama with qwen3-coder:30b, llama3.1:70b (conversational), and nomic-embed-text models
-- **Artifact Repositories**: Mender, F-Droid server, Harbor
+- **Artifact Repositories**: Mender, F-Droid server
 - **Monitoring**: Prometheus + Grafana stack
 - **ML Tracking**: MLflow with PostgreSQL backend
 
@@ -172,7 +172,7 @@ Key versions are defined in `main.yml:vars` and should be updated there:
 - `coding_llm_name`: Coding-focused LLM (qwen3-coder:30b)
 - `conversational_llm_name`: Domain expert conversational LLM (llama3.1:70b)
 - `embedding_model`: Text embedding model (nomic-embed-text:v1.5)
-- Service versions for Mender, Prometheus, Grafana, Harbor, MLflow
+- Service versions for Mender, Prometheus, Grafana, MLflow
 
 ### Service Ports
 Standard port mappings (configurable in templates):
@@ -181,7 +181,6 @@ Standard port mappings (configurable in templates):
 - Neo4j: 7474 (HTTP), 7687 (Bolt)
 - MLflow: 5000
 - F-Droid: 8666
-- Harbor: 8083
 - Prometheus: 9090
 - Grafana: 3000
 - Ollama: 11434
